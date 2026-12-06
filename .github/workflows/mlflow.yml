@@ -1,0 +1,120 @@
+name: MLflow Pipeline
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  PYTHONPATH: src
+  MLFLOW_DISABLE_AGENT_HINT: "1"
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Unit tests
+        run: pytest -v
+
+      - name: Explore the data (steps 2-7)
+        run: python -m credit_lab.eda
+
+      - name: Baseline random forest, register as v1 (steps 8-12)
+        run: python -m credit_lab.train_baseline
+
+      - name: XGBoost + Hyperopt sweep, register as v2
+        run: python -m credit_lab.tune
+
+      - name: Quality gate must reject a weaker model (v3)
+        run: |
+          python -m credit_lab.tune \
+            --drop pay_1,pay_2,pay_3,pay_4,pay_5,pay_6 \
+            --run-name xgboost_no_payment_history --max-evals 8
+          python - <<'EOF'
+          import json
+          log = json.load(open("reports/registry_log.json"))
+          last = log[-1]
+          assert not last["promoted"], "the weaker model should not become the champion"
+          assert last["champion_version"] == 2, "v2 should still be the champion"
+          print("gate kept v2:", last["reason"])
+          EOF
+
+      - name: Evaluate the champion on the test set (step 13)
+        run: python -m credit_lab.evaluate
+
+      - name: Batch inference and verification (steps 14-15)
+        run: python -m credit_lab.batch_predict
+
+      - name: Serve the champion and call the REST API (steps 16-17)
+        run: |
+          export MLFLOW_TRACKING_URI="sqlite:///$GITHUB_WORKSPACE/mlflow.db"
+          mlflow models serve -m models:/credit_default@champion --env-manager local \
+            -h 127.0.0.1 -p 5001 > serve.log 2>&1 &
+          python -m credit_lab.request_predictions --rows 20 || (cat serve.log; exit 1)
+          kill %1 || true
+
+      - name: Export the champion for Docker
+        run: python -m credit_lab.export_model
+
+      - name: Job summary
+        run: python -m credit_lab.summary >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: serving-model
+          path: serving/model
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mlflow-results
+          path: |
+            mlflow.db
+            mlruns
+            reports
+            assets
+            outputs/batch_predictions.csv
+
+  docker:
+    needs: train
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: serving-model
+          path: serving/model
+
+      - name: Build the serving image
+        run: docker build -t credit-default-serving .
+
+      - name: Run the container and send a request
+        run: |
+          docker run -d --name serving -p 5001:5001 credit-default-serving
+          for i in $(seq 1 60); do
+            curl -sf http://localhost:5001/ping && break
+            sleep 2
+          done
+          curl -sf -X POST http://localhost:5001/invocations \
+            -H "Content-Type: application/json" \
+            --data @serving/model/serving_input_example.json | tee response.json
+          python3 - <<'EOF'
+          import json
+          p = json.load(open("response.json"))["predictions"]
+          assert len(p) == 3 and all(0 <= x <= 1 for x in p), p
+          print("container returned", p)
+          EOF
+
+      - name: Container logs
+        if: always()
+        run: docker logs serving || true
