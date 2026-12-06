@@ -1,0 +1,23 @@
+data:
+  raw_path: data/credit_default.csv
+  train_size: 0.6          # 60% train, then the rest is split equally into validation and test
+  random_state: 123
+
+baseline:
+  run_name: untuned_random_forest
+  n_estimators: 10
+
+tuning:
+  run_name: xgboost_models
+  max_evals: 32
+  num_boost_round: 1000
+  early_stopping_rounds: 50
+  seed: 123
+
+registry:
+  model_name: credit_default
+  alias: champion
+  min_val_auc: 0.70        # a model below this never becomes the champion
+
+serving:
+  port: 5001
