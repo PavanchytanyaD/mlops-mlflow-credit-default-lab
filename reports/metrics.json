@@ -1,0 +1,31 @@
+{
+  "champion_version": 2,
+  "champion_test_auc": 0.7875,
+  "test_rows": 5993,
+  "versions": [
+    {
+      "version": 1,
+      "description": "Baseline: random forest, 10 trees",
+      "val_auc": 0.745,
+      "test_auc": 0.7338,
+      "gate": "passed",
+      "status": "archived"
+    },
+    {
+      "version": 2,
+      "description": "XGBoost, best of 32 Hyperopt trials",
+      "val_auc": 0.7924,
+      "test_auc": 0.7875,
+      "gate": "passed",
+      "status": "champion"
+    },
+    {
+      "version": 3,
+      "description": "XGBoost, best of 8 Hyperopt trials, without pay_1, pay_2, pay_3, pay_4, pay_5, pay_6",
+      "val_auc": 0.7419,
+      "test_auc": 0.7308,
+      "gate": "rejected",
+      "status": "rejected"
+    }
+  ]
+}
